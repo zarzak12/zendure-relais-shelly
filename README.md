@@ -92,3 +92,7 @@ Toutes les adresses `192.0.2.x` sont des **exemples** à remplacer par les tienn
 - Le fonctionnement dépend de la façon dont Zendure lit le compteur. Une mise à jour de Zendure peut le casser.
 - Si le relais s'arrête sans que le vrai Shelly reprenne sa place, la batterie reste figée sur sa dernière puissance. Installe la surveillance.
 - La page web est en HTTP simple : ne l'expose jamais sur Internet.
+
+## Licence
+
+[MIT](LICENSE) : utilisation, modification et partage libres, en gardant la mention de l'auteur. Sans garantie.
