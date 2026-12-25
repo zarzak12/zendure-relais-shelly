@@ -2,7 +2,7 @@
 
 ## Le principe
 
-Zendure interroge le Shelly à une adresse fixe, toutes les 5 secondes environ (`GET /rpc/Shelly.GetStatus`), puis règle la batterie pour ramener la puissance du réseau à 0 W. Il lit l'appareil qui répond à cette adresse, quel qu'il soit.
+Zendure interroge le Shelly à une adresse fixe, toutes les 5 secondes environ (`GET /rpc/Shelly.GetStatus`), puis règle la batterie pour ramener la puissance du réseau à 0 W. Il lit l'appareil qui répond à cette adresse, quel qu'il soit. Les essais qui expliquent ce rythme sont décrits dans [Pourquoi une lecture toutes les 5 secondes ?](rythme-de-lecture.md)
 
 On coupe donc le Wi-Fi du vrai Shelly, qui reste joignable par son câble réseau, et l'ESP32 prend son adresse Wi-Fi. À chaque demande de Zendure, il interroge le vrai Shelly et renvoie sa réponse.
 

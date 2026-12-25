@@ -29,6 +29,18 @@ Avec une offre comme Tempo, on veut remplir la batterie pendant la nuit qui pré
 - **Page web** : mesures en direct, commandes, courbes, temps de réponse, requêtes et échecs.
 - **Home Assistant** : entités ESPHome, blueprint de charge Tempo, alertes et retour automatique au vrai Shelly si l'ESP32 tombe en panne.
 
+## Pourquoi toutes les 5 secondes, et pas chaque seconde ?
+
+C'est Zendure qui choisit quand il lit le compteur ; la carte ne peut que lui répondre. Elle a pourtant une mesure neuve chaque seconde.
+
+| Compteur vu par Zendure | Intervalle mesuré |
+|---|---|
+| Faux HomeWizard P1 | 20,1 s |
+| **Relais Shelly (ce projet)** | **environ 5,3 s** |
+| Vrai Shelly, sans relais | 5,2 à 5,7 s entre deux corrections |
+
+Le relais ne ralentit donc rien. Tous les essais, y compris ceux qui ont échoué, sont décrits dans [Pourquoi une lecture toutes les 5 secondes ?](docs/rythme-de-lecture.md)
+
 ## Matériel
 
 | Élément | Remarque |
@@ -41,9 +53,10 @@ Avec une offre comme Tempo, on veut remplir la batterie pendant la nuit qui pré
 ## Documentation
 
 1. [Comment ça marche](docs/fonctionnement.md)
-2. [Installation](docs/installation.md)
-3. [Page web et adresses de la carte](docs/page-web.md)
-4. [Dépannage](docs/depannage.md)
+2. [Pourquoi une lecture toutes les 5 secondes ?](docs/rythme-de-lecture.md)
+3. [Installation](docs/installation.md)
+4. [Page web et adresses de la carte](docs/page-web.md)
+5. [Dépannage](docs/depannage.md)
 
 ## Contenu du dépôt
 
