@@ -1,0 +1,6 @@
+# Jamais de secrets ni de sauvegardes de carte dans le dépôt
+secrets.yaml
+*.bin
+*.elf
+.esphome/
+__pycache__/

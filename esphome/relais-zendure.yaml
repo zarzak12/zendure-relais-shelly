@@ -1,0 +1,299 @@
+# ============================================================================
+# Relais Zendure (ESP32-S3) : la batterie lit cette carte a la place du Shelly.
+#
+# A placer dans /config/esphome/ de Home Assistant, avec le dossier
+# components/relais_zendure/ (dans /config/esphome/components/).
+#
+# Secrets a avoir dans /config/esphome/secrets.yaml (voir secrets.example.yaml) :
+#   wifi_ssid, wifi_password
+#   relais_zendure__zendure_cle      la meme cle que dans Home Assistant
+#   relais_zendure__encryption_key   cle de l'API ESPHome
+#
+# Le Wi-Fi du vrai Shelly doit rester coupe quand ce relais est actif.
+# ============================================================================
+substitutions:
+  # Adresses d'exemple (reservees a la documentation) : a remplacer par celles de ton reseau.
+  relais_ip: 192.0.2.10     # adresse lue par Zendure : celle du Wi-Fi du vrai Shelly
+  shelly_ip: 192.0.2.20     # vrai Shelly, par son cable reseau
+  batterie_ip: 192.0.2.30   # batterie Zendure (API locale)
+
+esphome:
+  name: relais-zendure
+  friendly_name: Relais Zendure
+
+esp32:
+  variant: esp32s3
+  flash_size: 4MB
+  framework:
+    type: esp-idf
+
+logger:
+  level: INFO
+
+api:
+  # Ne jamais redemarrer parce que Home Assistant est arrete : la batterie a besoin du relais.
+  reboot_timeout: 0s
+  encryption:
+    key: !secret relais_zendure__encryption_key
+  actions:
+    # Action Home Assistant : esphome.relais_zendure_charge
+    - action: charge
+      variables:
+        w: int
+        max: int
+        soc: int
+        min: int
+      then:
+        - lambda: "id(relais).lancer_charge(w, max, soc, min);"
+    - action: arreter_charge
+      then:
+        - lambda: "id(relais).arreter_charge();"
+
+ota:
+  - platform: esphome
+    encryption:
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  use_address: ${relais_ip}
+  power_save_mode: none
+  post_connect_roaming: false   # pas de coupure pour chercher un autre point d'acces
+  reboot_timeout: 5min
+
+# L'heure sert a reprendre une charge apres un redemarrage.
+time:
+  - platform: sntp
+    timezone: Europe/Paris
+
+external_components:
+  - source:
+      type: local
+      path: components
+    components: [relais_zendure]
+
+relais_zendure:
+  id: relais
+  relais_ip: ${relais_ip}
+  shelly: ${shelly_ip}
+  batterie: ${batterie_ip}
+  canal: 0                  # voie du Shelly qui porte la pince du reseau
+  cle: !secret relais_zendure__zendure_cle
+
+# ---------- Reglages de la charge ----------
+number:
+  - platform: template
+    name: "Puissance de charge"
+    id: charge_w
+    icon: mdi:battery-charging-high
+    unit_of_measurement: W
+    device_class: power
+    min_value: 0
+    max_value: 4000
+    step: 100
+    initial_value: 2000
+    restore_value: true
+    optimistic: true
+  - platform: template
+    name: "Puissance maximale de la maison"
+    id: charge_max
+    icon: mdi:home-lightning-bolt
+    unit_of_measurement: W
+    device_class: power
+    min_value: 1000
+    max_value: 9000
+    step: 100
+    initial_value: 9000
+    restore_value: true
+    optimistic: true
+  - platform: template
+    name: "Niveau à atteindre"
+    id: charge_soc
+    icon: mdi:battery-high
+    unit_of_measurement: "%"
+    min_value: 10
+    max_value: 100
+    step: 5
+    initial_value: 100
+    restore_value: true
+    optimistic: true
+  - platform: template
+    name: "Durée de la charge"
+    id: charge_min
+    icon: mdi:timer-outline
+    unit_of_measurement: min
+    min_value: 10
+    max_value: 480
+    step: 10
+    initial_value: 60
+    restore_value: true
+    optimistic: true
+
+switch:
+  # restore_mode DISABLED : sinon ESPHome enverrait "arret" au demarrage, et une charge
+  # interrompue par une coupure de courant ne reprendrait pas.
+  - platform: template
+    name: "Charge depuis le réseau"
+    icon: mdi:transmission-tower-import
+    restore_mode: DISABLED
+    lambda: "return id(relais).charge_active();"
+    turn_on_action:
+      - lambda: |-
+          id(relais).lancer_charge((int) id(charge_w).state, (int) id(charge_max).state,
+                                   (int) id(charge_soc).state, (int) id(charge_min).state);
+    turn_off_action:
+      - lambda: "id(relais).arreter_charge();"
+  # L'arreter fige la batterie, sauf si le Wi-Fi du vrai Shelly est rallume.
+  - platform: template
+    name: "Relais permanent"
+    icon: mdi:swap-horizontal
+    entity_category: config
+    restore_mode: DISABLED
+    lambda: "return id(relais).relais_permanent();"
+    turn_on_action:
+      - lambda: "id(relais).demander_relais(true);"
+    turn_off_action:
+      - lambda: "id(relais).arreter_relais();"
+
+button:
+  - platform: restart
+    name: "Redémarrer"
+    entity_category: config
+  - platform: safe_mode
+    name: "Redémarrer en mode sans échec"
+    entity_category: diagnostic
+
+# ---------- Mesures ----------
+sensor:
+  - platform: template
+    name: "Puissance réseau"
+    lambda: "return id(relais).puissance_reelle();"
+    update_interval: 5s
+    unit_of_measurement: W
+    device_class: power
+    state_class: measurement
+    accuracy_decimals: 0
+  - platform: template
+    name: "Puissance vue par Zendure"
+    lambda: "return id(relais).puissance_vue();"
+    update_interval: 5s
+    unit_of_measurement: W
+    device_class: power
+    state_class: measurement
+    accuracy_decimals: 0
+  - platform: template
+    name: "Décalage"
+    lambda: "return id(relais).decalage();"
+    update_interval: 5s
+    unit_of_measurement: W
+    device_class: power
+    state_class: measurement
+    accuracy_decimals: 0
+  # Positive en charge, negative en decharge.
+  - platform: template
+    name: "Puissance batterie"
+    lambda: "return id(relais).bat_puissance();"
+    update_interval: 5s
+    unit_of_measurement: W
+    device_class: power
+    state_class: measurement
+    accuracy_decimals: 0
+  - platform: template
+    name: "Niveau batterie"
+    lambda: "return id(relais).bat_soc();"
+    update_interval: 30s
+    unit_of_measurement: "%"
+    device_class: battery
+    state_class: measurement
+    accuracy_decimals: 0
+  - platform: template
+    name: "Tension réseau"
+    lambda: "return id(relais).tension();"
+    update_interval: 30s
+    unit_of_measurement: V
+    device_class: voltage
+    state_class: measurement
+    accuracy_decimals: 1
+  - platform: template
+    name: "Énergie prise au réseau"
+    lambda: "return id(relais).energie_prise();"
+    update_interval: 60s
+    unit_of_measurement: kWh
+    device_class: energy
+    state_class: total_increasing
+    accuracy_decimals: 2
+  - platform: template
+    name: "Énergie renvoyée au réseau"
+    lambda: "return id(relais).energie_rendue();"
+    update_interval: 60s
+    unit_of_measurement: kWh
+    device_class: energy
+    state_class: total_increasing
+    accuracy_decimals: 2
+  - platform: template
+    name: "Temps restant de charge"
+    lambda: "return id(relais).minutes_restantes();"
+    update_interval: 30s
+    unit_of_measurement: min
+    icon: mdi:timer-sand
+    accuracy_decimals: 0
+  - platform: template
+    name: "Intervalle de lecture Zendure"
+    lambda: "return id(relais).intervalle_zendure();"
+    update_interval: 60s
+    unit_of_measurement: s
+    icon: mdi:metronome
+    entity_category: diagnostic
+    accuracy_decimals: 1
+  - platform: template
+    name: "Dernière lecture Zendure"
+    lambda: "return id(relais).derniere_lecture();"
+    update_interval: 30s
+    unit_of_measurement: s
+    icon: mdi:clock-outline
+    entity_category: diagnostic
+    accuracy_decimals: 0
+  - platform: wifi_signal
+    name: "Signal Wi-Fi"
+    update_interval: 60s
+  - platform: uptime
+    name: "En marche depuis"
+    entity_category: diagnostic
+    update_interval: 60s
+
+binary_sensor:
+  - platform: template
+    name: "Réseau coupé"
+    icon: mdi:transmission-tower-off
+    device_class: problem
+    lambda: "return id(relais).sur_secours();"
+  - platform: template
+    name: "Relais actif"
+    device_class: running
+    lambda: "return id(relais).relais_actif();"
+  - platform: template
+    name: "Charge limitée par la maison"
+    icon: mdi:speedometer-slow
+    lambda: "return id(relais).charge_bridee();"
+  - platform: template
+    name: "Niveau de charge atteint"
+    icon: mdi:battery-check
+    lambda: "return id(relais).niveau_atteint();"
+
+text_sensor:
+  # ok, relais arrêté, Shelly muet, Zendure ne lit plus ou batterie muette
+  - platform: template
+    name: "Diagnostic"
+    icon: mdi:stethoscope
+    lambda: "return id(relais).diagnostic();"
+    update_interval: 10s
+  - platform: template
+    name: "Cause du dernier démarrage"
+    icon: mdi:restart-alert
+    entity_category: diagnostic
+    lambda: "return id(relais).cause_demarrage();"
+    update_interval: 300s
+  - platform: wifi_info
+    ip_address:
+      name: "Adresse IP"
+      entity_category: diagnostic

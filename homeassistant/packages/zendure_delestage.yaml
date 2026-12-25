@@ -1,0 +1,168 @@
+# EXEMPLE a adapter : remplacer climate.pompe_a_chaleur, climate.radiateur_1, climate.radiateur_2,
+# switch.eau_chaude et switch.spa par tes appareils. Pas encore essaye lors d'une vraie coupure.
+# Pendant une coupure de courant : reduire ce qui consomme, puis tout remettre comme avant.
+# A copier dans /config/packages/ a cote de zendure_surveillance.yaml.
+# L'etat d'avant est garde dans un texte : temperature|mode 1|mode 2|eau chaude|spa
+
+input_boolean:
+  zendure_delestage:
+    name: Délestage en cours
+    icon: mdi:transmission-tower-off
+
+input_text:
+  zendure_delestage_memoire:
+    name: État avant délestage
+    max: 255
+
+automation:
+  - id: zendure_delestage_debut
+    alias: Zendure - Délestage pendant une coupure
+    mode: single
+    trigger:
+      - platform: state
+        entity_id: binary_sensor.zendure_sur_secours
+        to: "on"
+    variables:
+      chauffage_1: climate.radiateur_1
+      chauffage_2: climate.radiateur_2
+    action:
+      # Ne jamais ecraser l'etat memorise si un delestage est deja en cours.
+      - if:
+          - condition: state
+            entity_id: input_boolean.zendure_delestage
+            state: "off"
+        then:
+          - action: input_text.set_value
+            target: { entity_id: input_text.zendure_delestage_memoire }
+            data:
+              value: >-
+                {{ state_attr('climate.pompe_a_chaleur', 'temperature') }}|{{ state_attr(chauffage_1, 'preset_mode') }}|{{ state_attr(chauffage_2, 'preset_mode') }}|{{ states('switch.eau_chaude') }}|{{ states('switch.spa') }}
+          - action: input_boolean.turn_on
+            target: { entity_id: input_boolean.zendure_delestage }
+      # Deux passages, au cas ou un appareil n'aurait pas repondu.
+      - repeat:
+          count: 2
+          sequence:
+            - action: switch.turn_off
+              continue_on_error: true
+              target: { entity_id: switch.spa }
+            - action: switch.turn_off
+              continue_on_error: true
+              target: { entity_id: switch.eau_chaude }
+            - action: climate.set_temperature
+              continue_on_error: true
+              target: { entity_id: climate.pompe_a_chaleur }
+              data:
+                temperature: "{{ [state_attr('climate.pompe_a_chaleur', 'temperature') | float(17), 17] | min }}"
+            - action: climate.set_preset_mode
+              continue_on_error: true
+              target: { entity_id: "{{ chauffage_1 }}" }
+              data: { preset_mode: frost_protection }
+            - action: climate.set_preset_mode
+              continue_on_error: true
+              target: { entity_id: "{{ chauffage_2 }}" }
+              data: { preset_mode: frost_protection }
+            - if:
+                - condition: template
+                  value_template: "{{ repeat.first }}"
+              then:
+                - delay: "00:00:30"
+
+  - id: zendure_delestage_fin
+    alias: Zendure - Fin du délestage
+    mode: restart
+    trigger:
+      # 2 min de reseau stable. Fonctionne aussi si Home Assistant a redemarre entre-temps.
+      - platform: state
+        entity_id: binary_sensor.zendure_sur_secours
+        to: "off"
+        for: "00:02:00"
+    condition:
+      - condition: state
+        entity_id: input_boolean.zendure_delestage
+        state: "on"
+    variables:
+      chauffage_1: climate.radiateur_1
+      chauffage_2: climate.radiateur_2
+      memoire: "{{ (states('input_text.zendure_delestage_memoire') ~ '|||||').split('|') }}"
+      vides: ["", "None", "unknown", "unavailable"]
+    action:
+      # Jusqu'a 5 essais, une minute entre chaque, tant que tout n'est pas revenu.
+      - repeat:
+          sequence:
+            - if:
+                - condition: template
+                  value_template: "{{ is_state('binary_sensor.zendure_sur_secours', 'on') }}"
+              then:
+                - stop: "Nouvelle coupure : l'état d'avant reste mémorisé."
+            - if:
+                - condition: template
+                  value_template: "{{ memoire[0] not in vides and state_attr('climate.pompe_a_chaleur', 'temperature') | string != memoire[0] | string }}"
+              then:
+                - action: climate.set_temperature
+                  continue_on_error: true
+                  target: { entity_id: climate.pompe_a_chaleur }
+                  data: { temperature: "{{ memoire[0] | float }}" }
+            - if:
+                - condition: template
+                  value_template: "{{ memoire[1] not in vides and state_attr(chauffage_1, 'preset_mode') != memoire[1] }}"
+              then:
+                - action: climate.set_preset_mode
+                  continue_on_error: true
+                  target: { entity_id: "{{ chauffage_1 }}" }
+                  data: { preset_mode: "{{ memoire[1] }}" }
+            - if:
+                - condition: template
+                  value_template: "{{ memoire[2] not in vides and state_attr(chauffage_2, 'preset_mode') != memoire[2] }}"
+              then:
+                - action: climate.set_preset_mode
+                  continue_on_error: true
+                  target: { entity_id: "{{ chauffage_2 }}" }
+                  data: { preset_mode: "{{ memoire[2] }}" }
+            - if:
+                - condition: template
+                  value_template: "{{ memoire[3] == 'on' and not is_state('switch.eau_chaude', 'on') }}"
+              then:
+                - action: switch.turn_on
+                  continue_on_error: true
+                  target: { entity_id: switch.eau_chaude }
+            - if:
+                - condition: template
+                  value_template: "{{ memoire[4] == 'on' and not is_state('switch.spa', 'on') }}"
+              then:
+                - action: switch.turn_on
+                  continue_on_error: true
+                  target: { entity_id: switch.spa }
+            - delay: "00:01:00"
+          until:
+            - condition: template
+              value_template: >
+                {{ repeat.index >= 5 or (
+                   (memoire[0] in vides or (state_attr('climate.pompe_a_chaleur', 'temperature') | float(0) - memoire[0] | float(0)) | abs < 0.3)
+                   and (memoire[1] in vides or state_attr(chauffage_1, 'preset_mode') == memoire[1])
+                   and (memoire[2] in vides or state_attr(chauffage_2, 'preset_mode') == memoire[2])
+                   and (memoire[3] != 'on' or is_state('switch.eau_chaude', 'on'))
+                   and (memoire[4] != 'on' or is_state('switch.spa', 'on'))) }}
+      - variables:
+          manque: >
+            {% set ns = namespace(l=[]) %}
+            {% if memoire[0] in vides or (state_attr('climate.pompe_a_chaleur', 'temperature') | float(0) - memoire[0] | float(0)) | abs >= 0.3 %}{% set ns.l = ns.l + ['température de la PAC'] %}{% endif %}
+            {% if memoire[1] in vides or state_attr(chauffage_1, 'preset_mode') != memoire[1] %}{% set ns.l = ns.l + [chauffage_1] %}{% endif %}
+            {% if memoire[2] in vides or state_attr(chauffage_2, 'preset_mode') != memoire[2] %}{% set ns.l = ns.l + [chauffage_2] %}{% endif %}
+            {% if memoire[3] in vides or states('switch.eau_chaude') != memoire[3] %}{% set ns.l = ns.l + ['eau chaude'] %}{% endif %}
+            {% if memoire[4] in vides or states('switch.spa') != memoire[4] %}{% set ns.l = ns.l + ['spa'] %}{% endif %}
+            {{ ns.l | join(', ') }}
+          texte: >
+            {{ "Tous les appareils ont retrouvé leur état d'avant la coupure." if manque | trim == '' else 'À vérifier à la main : ' ~ manque | trim ~ '.' }}
+      - action: input_boolean.turn_off
+        target: { entity_id: input_boolean.zendure_delestage }
+      - action: persistent_notification.create
+        data:
+          notification_id: zendure_delestage
+          title: Fin du délestage
+          message: "{{ texte }}"
+      - action: notify.notify
+        continue_on_error: true
+        data:
+          title: Fin du délestage
+          message: "{{ texte }}"

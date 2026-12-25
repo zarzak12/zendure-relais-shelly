@@ -1,0 +1,238 @@
+# Surveillance du relais ESP32 et retour automatique au vrai Shelly.
+# A copier dans /config/packages/ ; dans configuration.yaml :
+# Remplacer 192.0.2.10 (relais) et 192.0.2.20 (vrai Shelly, par cable) par tes adresses.
+#   homeassistant:
+#     packages: !include_dir_named packages
+
+rest:
+  - resource: http://192.0.2.10/etat
+    scan_interval: 30
+    timeout: 10
+    sensor:
+      - name: Zendure relais etat
+        unique_id: zendure_relais_etat
+        value_template: >
+          {% if value_json is not defined or value_json.actif is not defined %}carte absente
+          {% elif not value_json.actif %}relais arrêté
+          {% elif not value_json.frais %}Shelly muet
+          {% elif value_json.zDer > 90 %}Zendure ne lit plus
+          {% elif not value_json.batOk %}batterie muette
+          {% else %}ok{% endif %}
+      - name: Zendure relais batterie
+        unique_id: zendure_relais_batterie
+        device_class: battery
+        unit_of_measurement: "%"
+        value_template: "{{ value_json.soc if value_json is defined and value_json.batOk is defined and value_json.batOk else none }}"
+    binary_sensor:
+      # Allume quand le reseau est coupe et que la maison tourne sur la batterie.
+      - name: Zendure sur secours
+        unique_id: zendure_sur_secours
+        value_template: "{{ value_json is defined and value_json.secours is defined and value_json.secours }}"
+
+template:
+  - sensor:
+      - name: Zendure relais diagnostic
+        unique_id: zendure_relais_diagnostic
+        state: >
+          {% set s = states('sensor.zendure_relais_etat') | trim %}
+          {{ 'carte absente' if s in ['unknown', 'unavailable', ''] else s }}
+  - binary_sensor:
+      - name: Zendure relais probleme
+        unique_id: zendure_relais_probleme
+        device_class: problem
+        state: "{{ states('sensor.zendure_relais_diagnostic') != 'ok' }}"
+
+rest_command:
+  # Wi-Fi du vrai Shelly, commande par son cable reseau (192.0.2.20).
+  zendure_shelly_wifi:
+    url: http://192.0.2.20/rpc/WiFi.SetConfig
+    method: post
+    content_type: application/json
+    timeout: 10
+    payload: '{"config":{"sta":{"enable":{{ actif }}}}}'
+
+script:
+  zendure_remettre_relais:
+    alias: Zendure - Remettre le relais en service
+    description: A lancer une fois l'ESP32 réparé ou rebranché.
+    mode: single
+    sequence:
+      - action: rest_command.zendure_shelly_wifi
+        data: { actif: "false" }
+      # L'ESP32 reprend l'adresse du relais en 30 s en général, 5 min au plus.
+      - wait_template: "{{ states('sensor.zendure_relais_diagnostic') != 'carte absente' }}"
+        timeout: "00:07:00"
+        continue_on_timeout: true
+      - if:
+          - condition: state
+            entity_id: sensor.zendure_relais_diagnostic
+            state: carte absente
+        then:
+          - action: rest_command.zendure_shelly_wifi
+            data: { actif: "true" }
+          - action: persistent_notification.create
+            data:
+              notification_id: zendure_relais
+              title: Relais Zendure toujours absent
+              message: "L'ESP32 n'a pas repris l'adresse 192.0.2.10. Zendure est revenu sur le vrai Shelly."
+
+automation:
+  - id: zendure_relais_alerte
+    alias: Zendure - Alerte si le relais a un problème
+    mode: single
+    trigger:
+      - platform: state
+        entity_id: binary_sensor.zendure_relais_probleme
+        to: "on"
+        for: "00:03:00"
+    action:
+      - variables:
+          texte: "Relais Zendure : {{ states('sensor.zendure_relais_diagnostic') }} depuis 3 minutes. Page de la carte : http://192.0.2.10"
+      - action: persistent_notification.create
+        data:
+          notification_id: zendure_relais
+          title: Problème sur le relais Zendure
+          message: "{{ texte }}"
+      - action: notify.notify
+        continue_on_error: true
+        data:
+          title: Problème sur le relais Zendure
+          message: "{{ texte }}"
+
+  - id: zendure_relais_secours
+    alias: Zendure - Revenir au vrai Shelly si l'ESP32 est en panne
+    mode: single
+    trigger:
+      - platform: state
+        entity_id: sensor.zendure_relais_diagnostic
+        to: carte absente
+        for: "00:05:00"
+    action:
+      - action: rest_command.zendure_shelly_wifi
+        continue_on_error: true
+        response_variable: reponse
+        data: { actif: "true" }
+      - variables:
+          texte: >
+            {% if reponse is defined and reponse is mapping and reponse.get('status') == 200 %}
+            L'ESP32 ne répond plus. Le vrai Shelly reprend sa place : Zendure garde son compteur, mais il n'y aura pas de charge de nuit.
+            Une fois l'ESP32 rebranché, lance le script « Zendure - Remettre le relais en service ».
+            {% else %}
+            L'ESP32 et le Shelly ne répondent plus : Zendure n'a plus de compteur. Vérifie le courant et le réseau.
+            {% endif %}
+      - action: persistent_notification.create
+        data:
+          notification_id: zendure_relais
+          title: Relais Zendure en panne
+          message: "{{ texte }}"
+      - action: notify.notify
+        continue_on_error: true
+        data:
+          title: Relais Zendure en panne
+          message: "{{ texte }}"
+
+  # Des que l'ESP32 repond, le Wi-Fi du Shelly doit etre coupe :
+  # les deux appareils utilisent la meme adresse.
+  - id: zendure_relais_retour
+    alias: Zendure - Couper le Wi-Fi du Shelly quand l'ESP32 est revenu
+    mode: single
+    trigger:
+      - platform: state
+        entity_id: sensor.zendure_relais_diagnostic
+        from: carte absente
+    condition:
+      - condition: template
+        value_template: "{{ states('sensor.zendure_relais_diagnostic') not in ['carte absente', 'unknown', 'unavailable'] }}"
+    action:
+      - action: rest_command.zendure_shelly_wifi
+        continue_on_error: true
+        data: { actif: "false" }
+
+  - id: zendure_relais_retabli
+    alias: Zendure - Relais rétabli
+    mode: single
+    trigger:
+      - platform: state
+        entity_id: binary_sensor.zendure_relais_probleme
+        from: "on"
+        to: "off"
+    condition:
+      - condition: template
+        value_template: "{{ (trigger.to_state.last_changed - trigger.from_state.last_changed).total_seconds() > 180 }}"
+    action:
+      - action: persistent_notification.dismiss
+        data: { notification_id: zendure_relais }
+      - action: notify.notify
+        continue_on_error: true
+        data:
+          title: Relais Zendure rétabli
+          message: "Zendure lit de nouveau son compteur par le relais."
+
+  - id: zendure_secours_debut
+    alias: Zendure - Alerte coupure de courant
+    mode: single
+    trigger:
+      - platform: state
+        entity_id: binary_sensor.zendure_sur_secours
+        from: "off"
+        to: "on"
+    action:
+      - variables:
+          texte: "La maison fonctionne sur la batterie, à {{ states('sensor.zendure_relais_batterie') }} %. Évite les gros appareils."
+      - action: persistent_notification.create
+        data:
+          notification_id: zendure_secours
+          title: Coupure de courant
+          message: "{{ texte }}"
+      - action: notify.notify
+        continue_on_error: true
+        data:
+          title: Coupure de courant
+          message: "{{ texte }}"
+
+  - id: zendure_secours_faible
+    alias: Zendure - Batterie faible pendant une coupure
+    mode: single
+    trigger:
+      - platform: numeric_state
+        entity_id: sensor.zendure_relais_batterie
+        below: 30
+    condition:
+      - condition: state
+        entity_id: binary_sensor.zendure_sur_secours
+        state: "on"
+    action:
+      - variables:
+          texte: "Batterie à {{ states('sensor.zendure_relais_batterie') }} %. Le secours s'arrêtera quand elle atteindra sa réserve."
+      - action: persistent_notification.create
+        data:
+          notification_id: zendure_secours
+          title: Batterie faible pendant la coupure
+          message: "{{ texte }}"
+      - action: notify.notify
+        continue_on_error: true
+        data:
+          title: Batterie faible pendant la coupure
+          message: "{{ texte }}"
+
+  - id: zendure_secours_fin
+    alias: Zendure - Retour du courant
+    mode: single
+    trigger:
+      - platform: state
+        entity_id: binary_sensor.zendure_sur_secours
+        from: "on"
+        to: "off"
+    action:
+      - variables:
+          texte: "La maison est de nouveau sur le réseau. Batterie à {{ states('sensor.zendure_relais_batterie') }} %."
+      - action: persistent_notification.create
+        data:
+          notification_id: zendure_secours
+          title: Courant revenu
+          message: "{{ texte }}"
+      - action: notify.notify
+        continue_on_error: true
+        data:
+          title: Courant revenu
+          message: "{{ texte }}"

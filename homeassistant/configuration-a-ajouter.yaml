@@ -1,0 +1,15 @@
+# A ajouter dans configuration.yaml. Remplacer 192.0.2.10 par l'adresse du relais.
+# Si une section "rest_command:" existe deja, n'ajoute que les lignes sous elle.
+rest_command:
+  zendure_charge:
+    url: "http://192.0.2.10/charge?w={{ w }}&max={{ max }}&soc={{ soc }}&min={{ min }}"
+    method: post
+    timeout: 10
+    headers:
+      X-Cle: !secret zendure_cle
+  zendure_charge_stop:
+    url: "http://192.0.2.10/charge?stop=1"
+    method: post
+    timeout: 10
+    headers:
+      X-Cle: !secret zendure_cle

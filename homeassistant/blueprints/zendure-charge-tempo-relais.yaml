@@ -1,0 +1,155 @@
+blueprint:
+  name: Zendure - Charge de nuit Tempo (relais ESP32)
+  description: >
+    Donne un seul ordre au relais ESP32, à l'heure de début. La carte régule
+    ensuite seule : puissance de la batterie hors maison, puissance totale
+    limitée, arrêt au niveau voulu puis batterie gardée pleine jusqu'à la fin.
+    Nécessite les commandes rest_command.zendure_charge (configuration.yaml).
+  domain: automation
+  input:
+    tempo_sensor:
+      name: Couleur Tempo du lendemain
+      selector: { entity: { domain: sensor } }
+    tempo_today_sensor:
+      name: Couleur Tempo du jour en cours
+      selector: { entity: { domain: sensor } }
+    solar_forecast_sensor:
+      name: Prévision solaire demain (kWh)
+      selector: { entity: { domain: sensor } }
+    allow_tempo_bleu:
+      name: Charger la veille d'un jour Bleu
+      default: false
+      selector: { boolean: }
+    allow_tempo_blanc:
+      name: Charger la veille d'un jour Blanc
+      default: true
+      selector: { boolean: }
+    allow_tempo_rouge:
+      name: Charger la veille d'un jour Rouge
+      default: true
+      selector: { boolean: }
+    blanc_exige_nuit_bleue:
+      name: Avant un jour Blanc, exiger une nuit Bleue
+      default: true
+      selector: { boolean: }
+    charge_power_limit:
+      name: Puissance de charge de la batterie, hors maison (W)
+      default: 2000
+      selector: { number: { min: 0, max: 4000, step: 50 } }
+    puissance_maison_max:
+      name: Puissance totale maximale au compteur (W)
+      description: La charge baisse pour ne pas la dépasser.
+      default: 9000
+      selector: { number: { min: 1000, max: 9000, step: 100 } }
+    max_soc_sun_low:
+      name: Niveau à atteindre si faible soleil (%)
+      default: 100
+      selector: { number: { min: 10, max: 100 } }
+    max_soc_sun_medium:
+      name: Niveau à atteindre si soleil moyen (%)
+      default: 75
+      selector: { number: { min: 10, max: 100 } }
+    max_soc_sun_high:
+      name: Niveau à atteindre si fort soleil (%)
+      default: 50
+      selector: { number: { min: 10, max: 100 } }
+    solar_medium_threshold:
+      name: Seuil solaire moyen (kWh)
+      default: 10
+      selector: { number: { min: 0, max: 50, step: 0.1 } }
+    solar_good_threshold:
+      name: Seuil solaire élevé (kWh)
+      default: 18
+      selector: { number: { min: 0, max: 50, step: 0.1 } }
+    charge_time:
+      name: Heure de début
+      default: "22:15:00"
+      selector: { time: }
+    end_charge_time:
+      name: Heure de fin
+      description: 8 heures au plus après le début.
+      default: "06:00:00"
+      selector: { time: }
+
+mode: single
+max_exceeded: silent
+
+trigger:
+  - platform: time
+    at: !input charge_time
+
+variables:
+  tempo_sensor: !input tempo_sensor
+  tempo_today_sensor: !input tempo_today_sensor
+  solar_forecast_sensor: !input solar_forecast_sensor
+  allow_bleu: !input allow_tempo_bleu
+  allow_blanc: !input allow_tempo_blanc
+  allow_rouge: !input allow_tempo_rouge
+  blanc_exige_nuit_bleue: !input blanc_exige_nuit_bleue
+  puissance: !input charge_power_limit
+  maison_max: !input puissance_maison_max
+  soc_faible: !input max_soc_sun_low
+  soc_moyen: !input max_soc_sun_medium
+  soc_fort: !input max_soc_sun_high
+  seuil_moyen: !input solar_medium_threshold
+  seuil_fort: !input solar_good_threshold
+  heure_fin: !input end_charge_time
+  demain: >
+    {% set t = states(tempo_sensor) | lower %}
+    {{ 'bleu' if 'bleu' in t else 'blanc' if 'blanc' in t else 'rouge' if 'rouge' in t else 'inconnu' }}
+  jour: >
+    {% set t = states(tempo_today_sensor) | lower %}
+    {{ 'bleu' if 'bleu' in t else 'blanc' if 'blanc' in t else 'rouge' if 'rouge' in t else 'inconnu' }}
+  autorise: >
+    {{ (demain == 'rouge' and allow_rouge)
+       or (demain == 'bleu' and allow_bleu)
+       or (demain == 'blanc' and allow_blanc and (jour == 'bleu' or not blanc_exige_nuit_bleue)) }}
+  soleil: "{{ states(solar_forecast_sensor) | float(0) }}"
+  objectif: >
+    {{ (soc_fort if soleil >= seuil_fort else soc_moyen if soleil >= seuil_moyen else soc_faible) | int }}
+
+action:
+  - if:
+      - condition: template
+        value_template: "{{ demain == 'inconnu' }}"
+    then:
+      - action: persistent_notification.create
+        data:
+          notification_id: zendure_charge
+          title: Charge Zendure non lancée
+          message: "La couleur Tempo de demain est inconnue."
+      - stop: "Couleur Tempo inconnue"
+
+  - condition: template
+    value_template: "{{ autorise }}"
+
+  # Un essai toutes les 30 s pendant 30 min si la carte ne répond pas.
+  - repeat:
+      count: 60
+      sequence:
+        - action: rest_command.zendure_charge
+          continue_on_error: true
+          response_variable: reponse
+          data:
+            w: "{{ puissance | int }}"
+            max: "{{ maison_max | int }}"
+            soc: "{{ objectif }}"
+            min: >
+              {% set f = today_at(heure_fin) %}
+              {% set f = f if f > now() else f + timedelta(days=1) %}
+              {{ [[((f - now()).total_seconds() / 60) | round(0) | int, 1] | max, 480] | min }}
+        - if:
+            - condition: template
+              value_template: "{{ reponse is defined and reponse is mapping and reponse.get('status') == 200 }}"
+          then:
+            - action: persistent_notification.dismiss
+              data:
+                notification_id: zendure_charge
+            - stop: "Ordre de charge reçu par la carte"
+        - delay: "00:00:30"
+
+  - action: persistent_notification.create
+    data:
+      notification_id: zendure_charge
+      title: Charge Zendure non lancée
+      message: "Le relais ESP32 n'a pas accepté l'ordre de charge. Vérifie qu'il est allumé et que la clé est bonne."
