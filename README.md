@@ -1,5 +1,10 @@
 # Relais Zendure : charger la batterie depuis Home Assistant, sans couper le HEMS
 
+[![Home Assistant](https://img.shields.io/badge/Home%20Assistant-compatible-18BCF2?logo=homeassistant&logoColor=white)](https://www.home-assistant.io/)
+[![ESPHome](https://img.shields.io/badge/ESPHome-2026.12%2B-000000?logo=esphome&logoColor=white)](https://esphome.io/)
+[![ESP32-S3](https://img.shields.io/badge/ESP32--S3-ESP--IDF-E7352C?logo=espressif&logoColor=white)](https://www.espressif.com/en/products/socs/esp32-s3)
+[![Licence MIT](https://img.shields.io/badge/licence-MIT-green)](LICENSE)
+
 Un petit ESP32 se place entre un compteur **Shelly Pro 3EM** et une installation **Zendure** (PowerHub et batterie SolarFlow).
 Zendure lit l'ESP32 à la place du Shelly. En temps normal, il reçoit la vraie mesure. Pour charger la batterie la nuit, l'ESP32 modifie seulement la puissance affichée, et Zendure charge de lui-même.
 
