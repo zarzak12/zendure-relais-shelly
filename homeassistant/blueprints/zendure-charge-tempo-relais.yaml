@@ -32,6 +32,13 @@ blueprint:
       name: Avant un jour Blanc, exiger une nuit Bleue
       default: true
       selector: { boolean: }
+    garder_sans_charge:
+      name: Garder la batterie au repos les nuits sans charge
+      description: >
+        Garde l'énergie pour la journée au lieu de l'utiliser en heures creuses.
+        Sans effet si la prévision solaire atteint le seuil moyen : la batterie doit alors faire de la place au soleil.
+      default: false
+      selector: { boolean: }
     charge_power_limit:
       name: Puissance de charge de la batterie, hors maison (W)
       default: 2000
@@ -47,10 +54,12 @@ blueprint:
       selector: { number: { min: 10, max: 100 } }
     max_soc_sun_medium:
       name: Niveau à atteindre si soleil moyen (%)
+      description: Avant un jour Rouge, le niveau visé est toujours 100 %.
       default: 75
       selector: { number: { min: 10, max: 100 } }
     max_soc_sun_high:
       name: Niveau à atteindre si fort soleil (%)
+      description: Avant un jour Rouge, le niveau visé est toujours 100 %.
       default: 50
       selector: { number: { min: 10, max: 100 } }
     solar_medium_threshold:
@@ -86,6 +95,7 @@ variables:
   allow_blanc: !input allow_tempo_blanc
   allow_rouge: !input allow_tempo_rouge
   blanc_exige_nuit_bleue: !input blanc_exige_nuit_bleue
+  garder: !input garder_sans_charge
   puissance: !input charge_power_limit
   maison_max: !input puissance_maison_max
   soc_faible: !input max_soc_sun_low
@@ -106,7 +116,10 @@ variables:
        or (demain == 'blanc' and allow_blanc and (jour == 'bleu' or not blanc_exige_nuit_bleue)) }}
   soleil: "{{ states(solar_forecast_sensor) | float(0) }}"
   objectif: >
-    {{ (soc_fort if soleil >= seuil_fort else soc_moyen if soleil >= seuil_moyen else soc_faible) | int }}
+    {{ (100 if demain == 'rouge' else soc_fort if soleil >= seuil_fort
+        else soc_moyen if soleil >= seuil_moyen else soc_faible) | int }}
+  # w = 0 : la batterie ne charge pas et ne se décharge pas.
+  repos: "{{ not autorise and garder and soleil < seuil_moyen }}"
 
 action:
   - if:
@@ -121,7 +134,7 @@ action:
       - stop: "Couleur Tempo inconnue"
 
   - condition: template
-    value_template: "{{ autorise }}"
+    value_template: "{{ autorise or repos }}"
 
   # Un essai toutes les 30 s pendant 30 min si la carte ne répond pas.
   - repeat:
@@ -131,7 +144,7 @@ action:
           continue_on_error: true
           response_variable: reponse
           data:
-            w: "{{ puissance | int }}"
+            w: "{{ (puissance if autorise else 0) | int }}"
             max: "{{ maison_max | int }}"
             soc: "{{ objectif }}"
             min: >

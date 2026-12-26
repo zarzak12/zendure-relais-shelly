@@ -85,7 +85,20 @@ automation:
         entity_id: binary_sensor.zendure_relais_probleme
         to: "on"
         for: "00:03:00"
+      # Panne deja presente quand Home Assistant demarre : aucun changement d'etat ne la signalerait.
+      - platform: homeassistant
+        event: start
     action:
+      - if:
+          - condition: template
+            value_template: "{{ trigger.platform == 'homeassistant' }}"
+        then:
+          - wait_template: "{{ is_state('binary_sensor.zendure_relais_probleme', 'off') }}"
+            timeout: "00:03:00"
+            continue_on_timeout: true
+      - condition: state
+        entity_id: binary_sensor.zendure_relais_probleme
+        state: "on"
       - variables:
           texte: "Relais Zendure : {{ states('sensor.zendure_relais_diagnostic') }} depuis 3 minutes. Page de la carte : http://192.0.2.10"
       - action: persistent_notification.create
@@ -107,7 +120,20 @@ automation:
         entity_id: sensor.zendure_relais_diagnostic
         to: carte absente
         for: "00:05:00"
+      # Panne deja presente quand Home Assistant demarre : aucun changement d'etat ne la signalerait.
+      - platform: homeassistant
+        event: start
     action:
+      - if:
+          - condition: template
+            value_template: "{{ trigger.platform == 'homeassistant' }}"
+        then:
+          - wait_template: "{{ states('sensor.zendure_relais_diagnostic') != 'carte absente' }}"
+            timeout: "00:05:00"
+            continue_on_timeout: true
+      - condition: state
+        entity_id: sensor.zendure_relais_diagnostic
+        state: carte absente
       - action: rest_command.zendure_shelly_wifi
         continue_on_error: true
         response_variable: reponse

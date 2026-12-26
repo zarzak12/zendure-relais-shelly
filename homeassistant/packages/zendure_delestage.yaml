@@ -22,10 +22,23 @@ automation:
       - platform: state
         entity_id: binary_sensor.zendure_sur_secours
         to: "on"
+      # Coupure deja en cours quand Home Assistant demarre.
+      - platform: homeassistant
+        event: start
     variables:
       chauffage_1: climate.radiateur_1
       chauffage_2: climate.radiateur_2
     action:
+      - if:
+          - condition: template
+            value_template: "{{ trigger.platform == 'homeassistant' }}"
+        then:
+          - wait_template: "{{ is_state('binary_sensor.zendure_sur_secours', 'on') }}"
+            timeout: "00:01:00"
+            continue_on_timeout: true
+      - condition: state
+        entity_id: binary_sensor.zendure_sur_secours
+        state: "on"
       # Ne jamais ecraser l'etat memorise si un delestage est deja en cours.
       - if:
           - condition: state
@@ -72,11 +85,14 @@ automation:
     alias: Zendure - Fin du délestage
     mode: restart
     trigger:
-      # 2 min de reseau stable. Fonctionne aussi si Home Assistant a redemarre entre-temps.
+      # 2 min de reseau stable.
       - platform: state
         entity_id: binary_sensor.zendure_sur_secours
         to: "off"
         for: "00:02:00"
+      # Courant revenu pendant un redemarrage de Home Assistant : sinon rien ne serait remis en marche.
+      - platform: homeassistant
+        event: start
     condition:
       - condition: state
         entity_id: input_boolean.zendure_delestage
@@ -87,6 +103,15 @@ automation:
       memoire: "{{ (states('input_text.zendure_delestage_memoire') ~ '|||||').split('|') }}"
       vides: ["", "None", "unknown", "unavailable"]
     action:
+      - if:
+          - condition: template
+            value_template: "{{ trigger.platform == 'homeassistant' }}"
+        then:
+          - wait_template: "{{ is_state('binary_sensor.zendure_sur_secours', 'off') }}"
+          - delay: "00:02:00"
+      - condition: state
+        entity_id: binary_sensor.zendure_sur_secours
+        state: "off"
       # Jusqu'a 5 essais, une minute entre chaque, tant que tout n'est pas revenu.
       - repeat:
           sequence:
